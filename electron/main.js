@@ -6,6 +6,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 import sampleData from './sample-data.json'
 import { planReturn, parseReturnLines, r2 } from '../src/lib/returnMath.js'
+import { createMonitoringService, loadEnvFile } from './monitoringService.js'
 
 const require = createRequire(import.meta.url)
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -1482,6 +1483,7 @@ app.on('window-all-closed', () => {
 
 // Refresh planner statistics on the way out (cheap; only analyses what changed a lot).
 app.on('before-quit', () => {
+  try { monitoringService.stop(); } catch (_) {}
   try { db.pragma('optimize'); } catch (_) {}
 });
 
@@ -1491,4 +1493,14 @@ app.on('activate', () => {
   }
 });
 
-app.whenReady().then(createWindow);
+loadEnvFile(path.join(process.env.APP_ROOT, '.env'));
+
+const monitoringService = createMonitoringService({
+  getDb: () => db,
+  appVersion: app.getVersion(),
+});
+
+app.whenReady().then(() => {
+  monitoringService.start();
+  createWindow();
+});
