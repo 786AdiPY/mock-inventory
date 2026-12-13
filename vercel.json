@@ -1,0 +1,15 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "npm run build:web",
+  "outputDirectory": "dist",
+  "rewrites": [
+    { "source": "/health", "destination": "/api/monitor?__path=/health" },
+    { "source": "/health/live", "destination": "/api/monitor?__path=/health/live" },
+    { "source": "/health/ready", "destination": "/api/monitor?__path=/health/ready" },
+    { "source": "/status", "destination": "/api/monitor?__path=/status" },
+    { "source": "/admin/simulate-downtime", "destination": "/api/monitor?__path=/admin/simulate-downtime" },
+    { "source": "/admin/recover", "destination": "/api/monitor?__path=/admin/recover" },
+    { "source": "/admin/simulator-status", "destination": "/api/monitor?__path=/admin/simulator-status" },
+    { "source": "/((?!api/|assets/|health|status|admin/).*)", "destination": "/index.html" }
+  ]
+}

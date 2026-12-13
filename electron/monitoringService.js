@@ -52,6 +52,19 @@ function sendJson(res, statusCode, payload) {
 }
 
 function readJsonBody(req) {
+  if (req.body !== undefined) {
+    if (req.body && typeof req.body === 'object') {
+      return Promise.resolve(req.body);
+    }
+    if (typeof req.body === 'string') {
+      try {
+        const parsed = JSON.parse(req.body);
+        return Promise.resolve(parsed && typeof parsed === 'object' ? parsed : {});
+      } catch {
+        return Promise.reject(Object.assign(new Error('Invalid JSON payload'), { statusCode: 400 }));
+      }
+    }
+  }
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
@@ -106,6 +119,8 @@ function delay(ms) {
  */
 export function createMonitoringService({
   getDb,
+  checkDb,
+  stateStore,
   appVersion = '1.3.0',
   getAdminSecret = () => process.env.STOCKMATE_ADMIN_SECRET || process.env.ADMIN_SECRET || '',
 } = {}) {
@@ -119,7 +134,44 @@ export function createMonitoringService({
     updatedAt: utcNow(),
   };
 
-  function checkDatabase() {
+  async function syncFromStore() {
+    if (!stateStore || typeof stateStore.get !== 'function') return;
+    try {
+      const saved = await stateStore.get();
+      if (!saved || typeof saved !== 'object') return;
+      if (['healthy', 'full_outage', 'partial_outage'].includes(saved.mode)) {
+        simulator.mode = saved.mode;
+      }
+      simulator.disabledServices = new Set(
+        Array.isArray(saved.disabledServices)
+          ? saved.disabledServices.filter((s) => VALID_SERVICES.includes(s))
+          : []
+      );
+      simulator.latencyMs = Number.isFinite(Number(saved.latencyMs)) ? Number(saved.latencyMs) : 0;
+      simulator.reason = typeof saved.reason === 'string' ? saved.reason : null;
+      simulator.updatedAt = typeof saved.updatedAt === 'string' ? saved.updatedAt : utcNow();
+    } catch {
+      // Fall back to in-memory state if external store is unreachable
+    }
+  }
+
+  async function persistToStore() {
+    if (!stateStore || typeof stateStore.set !== 'function') return;
+    try {
+      await stateStore.set(getSimulatorSnapshot());
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  async function checkDatabase() {
+    if (typeof checkDb === 'function') {
+      try {
+        return await checkDb();
+      } catch {
+        return { connected: false };
+      }
+    }
     try {
       const db = typeof getDb === 'function' ? getDb() : null;
       if (!db || db.open === false) {
@@ -182,7 +234,8 @@ export function createMonitoringService({
     }
 
     const url = new URL(req.url || '/', 'http://localhost');
-    const pathname = url.pathname;
+    const rawPath = url.searchParams.get('__path') || url.pathname;
+    const pathname = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
     const method = (req.method || 'GET').toUpperCase();
     const uptimeSeconds = Math.floor((Date.now() - startedAtMs) / 1000);
 
@@ -199,8 +252,9 @@ export function createMonitoringService({
 
     // 2. Application & Database Readiness
     if (method === 'GET' && pathname === '/health/ready') {
+      await syncFromStore();
       await delay(simulator.latencyMs);
-      const dbState = checkDatabase();
+      const dbState = await checkDatabase();
       const isReady = dbState.connected && simulator.mode !== 'full_outage';
       return sendJson(res, isReady ? 200 : 503, {
         status: isReady ? 'ready' : 'not_ready',
@@ -214,8 +268,9 @@ export function createMonitoringService({
 
     // 3. Overall Application Health (primary SLA probe target)
     if (method === 'GET' && pathname === '/health') {
+      await syncFromStore();
       await delay(simulator.latencyMs);
-      const dbState = checkDatabase();
+      const dbState = await checkDatabase();
       const services = buildServiceStates(dbState.connected);
       const anyServiceDown = Object.values(services).some((s) => s === 'down');
       const isHealthy = dbState.connected && simulator.mode === 'healthy' && !anyServiceDown;
@@ -244,8 +299,9 @@ export function createMonitoringService({
 
     // 4. Current Service Status
     if (method === 'GET' && pathname === '/status') {
+      await syncFromStore();
       await delay(simulator.latencyMs);
-      const dbState = checkDatabase();
+      const dbState = await checkDatabase();
       const services = buildServiceStates(dbState.connected);
       const anyDown = !dbState.connected || Object.values(services).some((s) => s === 'down');
 
@@ -284,6 +340,7 @@ export function createMonitoringService({
       }
 
       if (method === 'GET' && pathname === '/admin/simulator-status') {
+        await syncFromStore();
         return sendJson(res, 200, {
           service: 'stockmate',
           simulator: getSimulatorSnapshot(),
@@ -297,6 +354,7 @@ export function createMonitoringService({
         simulator.latencyMs = 0;
         simulator.reason = null;
         simulator.updatedAt = utcNow();
+        await persistToStore();
 
         return sendJson(res, 200, {
           status: 'recovered',
@@ -368,6 +426,7 @@ export function createMonitoringService({
         }
 
         simulator.updatedAt = utcNow();
+        await persistToStore();
         return sendJson(res, 200, {
           status: 'simulation_active',
           simulator: getSimulatorSnapshot(),
