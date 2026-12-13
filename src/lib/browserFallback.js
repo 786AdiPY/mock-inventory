@@ -1,39 +1,98 @@
 import { planReturn, r2 } from './returnMath.js';
 import { normalizeUnit } from './units.js';
+import sampleData from '../../electron/sample-data.json';
 
 // LocalStorage-backed fallback for window.api when previewing in a regular browser.
 // Inside Electron (.exe), preload.js defines window.api (backed by SQLite), so this does nothing.
 
-const STORAGE_KEY = 'tsp_enterprises_browser_db_v4';
+const STORAGE_KEY = 'tsp_enterprises_browser_db_v5';
 
 function formatLocalDateTime(date = new Date()) {
   const pad = (n) => String(n).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
-function getCleanInitialData() {
+function buildSeededData(existingProfile) {
+  const shop_profile = existingProfile || {
+    id: 1,
+    shop_name: 'T. S. P Enterprises',
+    tagline: 'Hardware, Tools & Fasteners',
+    phone: '',
+    email: 'tspenterprises@gmail.com',
+    gstin: '',
+    address_line1: 'Beach Road',
+    address_line2: 'Tharuvaikulam',
+    city: 'Thoothukudi',
+    pincode: '628105',
+    invoice_footer: 'Thank you for your business! Goods once sold cannot be returned without bill.',
+  };
+
+  const items = (sampleData.items || []).map((item, idx) => ({
+    id: idx + 1,
+    sku: item.sku,
+    name: item.name,
+    size: item.size || '',
+    unit: item.unit || 'PCS',
+    category: item.category || 'General',
+    selling_price: Number(item.selling_price || 0),
+    cost_price: Number(item.cost_price || 0),
+    quantity: Number(item.quantity || 0),
+    reorder_level: Number(item.reorder_level || 10),
+    bin_id: item.bin_id || '',
+    status: item.status || 'Active',
+  }));
+
+  const racks = (sampleData.racks || []).map((r, idx) => {
+    const levels = Number(r.levels || 4);
+    const slots = Number(r.slots_per_level || 4);
+    const bins = [];
+    for (let l = 1; l <= levels; l++) {
+      for (let s = 1; s <= slots; s++) {
+        bins.push({
+          bin_code: `${r.code}-L${l}-S${s}`,
+          rack_code: r.code,
+          level_no: l,
+          slot_no: s,
+          quantity: 0,
+        });
+      }
+    }
+    return {
+      id: idx + 1,
+      code: r.code,
+      name: r.name,
+      zone: r.zone || 'General',
+      levels,
+      slots_per_level: slots,
+      bins,
+    };
+  });
+
+  const vendors = (sampleData.vendors || []).map((v, idx) => ({
+    id: idx + 1,
+    ...v,
+  }));
+
+  const invoices = (sampleData.invoices || []).map((inv, idx) => ({
+    id: idx + 1,
+    ...inv,
+  }));
+
   return {
-    shop_profile: {
-      id: 1,
-      shop_name: 'T. S. P Enterprises',
-      tagline: 'Hardware, Tools & Fasteners',
-      phone: '',
-      email: 'tspenterprises@gmail.com',
-      gstin: '',
-      address_line1: 'Beach Road',
-      address_line2: 'Tharuvaikulam',
-      city: 'Thoothukudi',
-      pincode: '628105',
-      invoice_footer: 'Thank you for your business! Goods once sold cannot be returned without bill.',
-    },
-    items: [],
-    racks: [],
-    invoices: [],
+    shop_profile,
+    items,
+    racks,
+    invoices,
+    invoice_returns: [],
     purchase_orders: [],
-    vendors: [],
+    vendors,
     expenses: [],
     day_closings: [],
   };
+}
+
+function getCleanInitialData() {
+  return buildSeededData();
 }
 
 
@@ -653,7 +712,10 @@ export function initBrowserApiFallback() {
       error: 'SQLite .db restore runs inside the Desktop .exe application.',
     }),
     seedDemoData: async () => {
-      return { success: true };
+      const db = readDb();
+      const seeded = buildSeededData(db.shop_profile);
+      writeDb(seeded);
+      return { success: true, count: seeded.items.length };
     },
     resetDatabase: async () => {
       const db = readDb();
